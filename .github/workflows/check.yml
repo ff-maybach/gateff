@@ -1,22 +1,24 @@
 name: VPN Gate Node Check
 
-on:
-  # 如需每 30 分钟自动运行，取消下面两行的注释：
-  # schedule:
-  #   - cron: "*/30 * * * *"
+# 模板仓库默认不自动运行；Fork 后如需定时更新，取消下方 schedule 两行的 # 注释即可。
+# 额度建议：Cloudflare Workers 免费日额 10 万次，设每 2~4 小时一次（如 '0 */2 * * *'），
+# 单次检测约消耗 150~200 次请求（全天仅占 ~2%）；仓库连续 60 天无提交会自动暂停定时任务。
 
+on:
+  # schedule:
+  #   - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
       max_nodes:
-        description: "最多检测多少个节点（0 = 全部）"
+        description: "最多检测多少个节点（默认 150 保护 CF 免费额度，0 = 全部）"
         required: false
-        default: "0"
+        default: "150"
         type: string
 
       concurrency:
-        description: "并发数（建议 16-32）"
+        description: "并发数（建议 16-24，过高易触发 Worker 限流）"
         required: false
-        default: "32"
+        default: "20"
         type: string
 
       timeout:
@@ -43,10 +45,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -61,9 +63,9 @@ jobs:
       - name: Validate inputs and worker secret
         env:
           DOMAIN: ${{ secrets.DOMAIN }}
-          CHECK_CONCURRENCY: ${{ inputs.concurrency || '32' }}
+          CHECK_CONCURRENCY: ${{ inputs.concurrency || '20' }}
           CHECK_TIMEOUT: ${{ inputs.timeout || '25' }}
-          MAX_CHECK_NODES: ${{ inputs.max_nodes || '0' }}
+          MAX_CHECK_NODES: ${{ inputs.max_nodes || '150' }}
         run: |
           set -euo pipefail
 
@@ -85,7 +87,7 @@ jobs:
           fi
 
           if [ "${CHECK_CONCURRENCY}" -lt 1 ] || [ "${CHECK_CONCURRENCY}" -gt 128 ]; then
-            echo "::error::concurrency 必须在 1-128 之间，建议使用 16-32。"
+            echo "::error::concurrency 必须在 1-128 之间，建议使用 16-24。"
             exit 1
           fi
 
@@ -111,10 +113,12 @@ jobs:
 
       - name: Run VPN Gate pipeline
         env:
-          CHECK_WORKER: https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@
-          CHECK_CONCURRENCY: ${{ inputs.concurrency || '32' }}
+          CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
+          CHECK_CONCURRENCY: ${{ inputs.concurrency || '20' }}
           CHECK_TIMEOUT: ${{ inputs.timeout || '25' }}
-          MAX_CHECK_NODES: ${{ inputs.max_nodes || '0' }}
+          MAX_CHECK_NODES: ${{ inputs.max_nodes || '150' }}
+          CHECK_RETRIES: "1"
+          EDGE_PER_NODE: "3"
           MIN_SUCCESS_RATIO: "0"
         run: |
           set -euo pipefail
@@ -149,10 +153,10 @@ jobs:
           fi
 
       - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./public
 
@@ -173,9 +177,12 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
+      - name: Wait for artifact propagation
+        run: sleep 5
+
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       - name: Show deployment information
         env:
